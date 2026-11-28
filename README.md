@@ -45,3 +45,5 @@ MVP 1 is complete when real browser evidence shows:
 ## Play online
 
 [Play on GitHub Pages](https://intrepion.github.io/kata-filipino-mahjongg-game-codex-openai-gpt-5.5-light/). Return to the [Kata Arcade](https://intrepion.github.io/).
+
+Author gameplay in game-core.ts and game.ts. Run npm ci, npm run typecheck and npm run build; commit the TypeScript and the emitted JavaScript consumed directly by the static page.
