@@ -2,9 +2,12 @@
   "scripts": {
     "test": "node --test test/*.test.js",
     "browser:check": "playwright test",
-    "check": "node --check game-core.js && node --check game.js && node --test test/*.test.js && playwright test"
+    "check": "node --check game-core.js && node --check game.js && node --test test/*.test.js && playwright test",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc -p tsconfig.json"
   },
   "devDependencies": {
-    "@playwright/test": "^1.63.0"
+    "@playwright/test": "^1.63.0",
+    "typescript": "5.9.3"
   }
 }
