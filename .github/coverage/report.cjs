@@ -1,0 +1,97 @@
+
+const A=require('node:assert/strict'), fs=require('node:fs'), path=require('node:path'), cp=require('node:child_process'), http=require('node:http'), os=require('node:os');
+const ts=require('typescript'), {createInstrumenter}=require('istanbul-lib-instrument'), C=require('istanbul-lib-coverage'), {chromium}=require('playwright');
+(async()=>{
+process.chdir(path.resolve(__dirname,'../..'));
+
+const qa=fs.mkdtempSync(path.join(os.tmpdir(),'mahjong-coverage-'));
+try {
+const nodeReport=path.join(qa,'model.json'), roots=['game-core.ts','game.ts'], layouts={}, derived={};
+for(const file of roots){
+ const inst=createInstrumenter({parserPlugins:['typescript'],esModules:false,coverageVariable:'__mahjongCoverage__'});
+ const compiled=ts.transpileModule(inst.instrumentSync(fs.readFileSync(file,'utf8'),file),{fileName:file,compilerOptions:{module:ts.ModuleKind.None,target:ts.ScriptTarget.ES2022,strict:true},reportDiagnostics:true});
+ A.deepEqual(compiled.diagnostics,[]);layouts[file]=inst.lastFileCoverage();derived[file.replace(/\.ts$/,'.js')]=compiled.outputText;
+}
+const merge=C.createCoverageMap({});
+const combine=raw=>{for(const [filename,value] of Object.entries(raw)){A.ok(roots.includes(filename));for(const k of ['statementMap','fnMap','branchMap'])A.deepEqual(JSON.parse(JSON.stringify(value[k])),JSON.parse(JSON.stringify(layouts[filename][k])));}merge.merge(raw);};
+const model=path.join(qa,'model');fs.mkdirSync(path.join(model,'test'),{recursive:true});
+fs.writeFileSync(path.join(model,'game-core.js'),derived['game-core.js']);
+fs.copyFileSync('test/game-core.test.js',path.join(model,'test','game-core.test.js'));
+fs.writeFileSync(path.join(model,'receipt.cjs'),'process.on("exit", () => require("node:fs").writeFileSync('+JSON.stringify(nodeReport)+', JSON.stringify(globalThis.__mahjongCoverage__)));');
+const modelLog=cp.execFileSync(process.execPath,['--require','./receipt.cjs','./test/game-core.test.js'],{cwd:model,encoding:'utf8'});
+A.match(modelLog,/ pass 7\b/);fs.writeFileSync(path.join(qa,'instrumented-model-results.txt'),modelLog);
+combine(JSON.parse(fs.readFileSync(nodeReport,'utf8')));
+const dist=new Map([['/mahjong/',['text/html',fs.readFileSync('index.html')]],['/mahjong/styles.css',['text/css',fs.readFileSync('styles.css')]],...Object.entries(derived).map(([name,text])=>['/mahjong/'+name,['text/javascript',text]])]);
+const server=http.createServer((req,res)=>{const asset=dist.get(req.url); if(!asset){res.writeHead(404).end();return;} res.writeHead(200,{'Content-Type':asset[0]+';charset=utf-8'}).end(asset[1]);});
+await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
+let browser;
+try{
+browser=await chromium.launch();
+const page=await browser.newPage({viewport:{width:1280,height:820}}), errors=[], checks=[];
+page.on('pageerror',e=>errors.push(e.message));
+page.setDefaultTimeout(3000);
+const url='http://127.0.0.1:'+server.address().port+'/mahjong/';
+await page.route('**/*',r=>r.request().url().startsWith(url)?r.continue():r.abort());
+A.equal((await page.goto(url)).status(),200);
+const id=x=>page.locator('#'+x), text=x=>id(x).innerText(), press=x=>id(x).click();
+const rule=(name)=>page.getByRole('button',{name});
+const phase=()=>text('phase-label');
+const log=()=>text('activity-log');
+A.equal(await phase(),'Ready');A.equal(await id('draw-button').isEnabled(),false);
+await press('play-round-button');
+A.equal(await phase(),'playing');A.match(await log(),/Fresh Round starts/);
+A.equal(await id('human-hand').getByRole('button').count(),14);
+A.match(await id('seat-1').innerText(),/concealed/);
+const pre=Number(await text('wall-count'));await press('draw-button');
+A.ok(Number(await text('wall-count'))<pre);A.match(await log(),/You draw/);
+const first=await id('human-hand').getByRole('button').first().innerText();
+await id('human-hand').getByRole('button').first().click();
+A.match(await log(),/You discard/);
+A.ok((await id('seat-0').innerText()).includes(first));
+if(await id('pass-button').isEnabled()) await press('pass-button');
+checks.push('live four-seat deal, concealment, draw, human discard and claim audit');
+
+await press('guided-demo-button');A.match(await log(),/West Win Claim is legal/);
+A.equal(await rule('West may win on 3B').isVisible(),true);
+A.match(await text('blocked-actions'),/Pung waits until all Win Claims pass/);
+await press('pass-button');A.equal(await rule('Across may pung 3B').isVisible(),true);
+A.match(await text('blocked-actions'),/Chow waits until all Pung claims pass/);
+await press('pass-button');A.equal(await rule('Next may chow 3B').isVisible(),true);
+await press('pass-button');A.match(await log(),/fully resolved/);
+await rule('Next may chow 3B').click();A.match(await log(),/claim resolves/);
+A.equal(await id('pass-button').isEnabled(),false);
+await press('guided-demo-button');await press('pass-button');await rule('Across may pung 3B').click();
+A.equal(await phase(),'playing');A.match(await log(),/claim resolves/);
+await press('guided-demo-button');await rule('West may win on 3B').click();
+A.equal(await phase(),'won');A.equal(await id('draw-button').isEnabled(),false);
+checks.push('priority demo covers blocked reasons, all three pass transitions, and winning/Pung/Chow claims');
+await press('play-round-button');
+for(let n=0;n<156&&await id('draw-button').isEnabled();n++)await id('draw-button').evaluate(el=>el.click());
+A.equal(await phase(),'draw');A.match(await log(),/exhaustive draw/);
+A.match(await id('seat-0').innerText(),/F[1-8]/);
+checks.push('wall exhaustion and revealed Flores');
+const edge=await page.evaluate(()=>{
+ const m=window.FilipinoMahjonggCore;
+ const defaultRound=m.createDemoRound();
+ const trio=m.evaluateStandardWinningShape(['1B','1B','1B','2C','2C','2C','3D','3D','3D','4C','4C','4C','E','E']);
+ const ties=m.resolveClaimWindow({discard:'3B',candidates:[{player:3,type:'win'},{player:1,type:'win'}]});
+ const empty=m.createDemoRound({wall:[]});
+ const noTile=m.revealFlores(empty,0);
+ const notFlower=m.createDemoRound({wall:['1B']});
+ const plain=m.revealFlores(notFlower,0);
+ const lastFlower=m.createDemoRound({wall:['F1']});
+ const noReplacement=m.revealFlores(lastFlower,0);
+ return [Array.isArray(defaultRound.wall),trio.isWin===true,ties.availableActions[0].player===1,noTile.revealed===null,plain.revealed===null&&plain.replacement==='1B',noReplacement.replacement===null,lastFlower.phase==='draw',
+   m.evaluateStandardWinningShape(['1B']).isWin===false,
+   m.resolveClaimWindow({discard:'1B'}).availableActions.length===0,
+   m.sortTiles(['XQ','2B','N','F1']).length===4];
+});
+A.deepEqual(edge,edge.map(()=>true));
+combine(await page.evaluate(()=>window.__mahjongCoverage__));
+A.deepEqual(errors,[]);A.deepEqual(merge.files().sort(),roots.sort());
+const files=Object.fromEntries(roots.map(r=>[r,merge.fileCoverageFor(r).toSummary().toJSON()]));
+const total=merge.getCoverageSummary().toJSON();
+console.log(JSON.stringify({browser:browser.version(),scope:'full authored browser game.ts and rules game-core.ts; generated JS, static markup/styles and tooling excluded',metrics:total,files,nodeTests:7,checks,missing:Object.fromEntries(roots.map(name=>{const v=merge.fileCoverageFor(name);return [name,Object.entries(v.branchMap).flatMap(([id,b])=>v.b[id].flatMap((n,k)=>n?[]:[{line:b.loc.start.line,type:b.type,alternative:k}]))];}))},null,2));
+}finally{await browser?.close();await new Promise(resolve=>server.close(resolve));}
+}finally{const dir=fs.realpathSync(qa);A.equal(path.dirname(dir),fs.realpathSync(os.tmpdir()));A.match(path.basename(dir),/^mahjong-coverage-/);fs.rmSync(dir,{recursive:true,force:true});}
+})().catch(e=>{console.error(e);process.exitCode=1;});
