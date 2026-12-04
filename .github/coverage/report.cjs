@@ -70,6 +70,39 @@ for(let n=0;n<156&&await id('draw-button').isEnabled();n++)await id('draw-button
 A.equal(await phase(),'draw');A.match(await log(),/exhaustive draw/);
 A.match(await id('seat-0').innerText(),/F[1-8]/);
 checks.push('wall exhaustion and revealed Flores');
+
+await press('play-round-button');
+let fullTurn=false;
+for(let index=0;index<14&&!fullTurn;index++){
+ await press('play-round-button');
+ const before=Number(await text('wall-count'));
+ const tiles=id('human-hand').getByRole('button');
+ await tiles.nth(index).click();
+ const transcript=await log();
+ if(/Your turn returns/.test(transcript)){
+  A.ok(Number(await text('wall-count'))<before);
+  A.match(transcript,/Next draws.*discards/);
+  A.match(transcript,/Across draws.*discards/);
+  A.match(transcript,/West draws.*discards/);
+  fullTurn=true;
+ }
+}
+A.equal(fullTurn,true,'one natural live discard must allow all three AI turns');
+checks.push('unclaimed discard steps all three opponents and returns human turn');
+
+await press('guided-demo-button');
+await rule('West may win on 3B').click();
+A.equal(await phase(),'won');
+const beforeEnd=Number(await text('wall-count'));
+const transcript=await log();
+for(const target of ['draw-button','pass-button']){
+ A.equal(await id(target).isEnabled(),false);
+ await id(target).dispatchEvent('click');
+}
+await id('human-hand').getByRole('button').first().dispatchEvent('click');
+A.equal(await phase(),'won');A.equal(Number(await text('wall-count')),beforeEnd);A.equal(await log(),transcript);
+checks.push('stale draw, discard and pass cannot change a finished hand');
+
 const edge=await page.evaluate(()=>{
  const m=window.FilipinoMahjonggCore;
  const defaultRound=m.createDemoRound();
