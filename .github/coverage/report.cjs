@@ -71,23 +71,29 @@ A.equal(await phase(),'draw');A.match(await log(),/exhaustive draw/);
 A.match(await id('seat-0').innerText(),/F[1-8]/);
 checks.push('wall exhaustion and revealed Flores');
 
+await page.evaluate(()=>{
+ const core=window.FilipinoMahjonggCore;
+ const create=core.createDemoRound;
+ core.createDemoRound=options=>{
+  core.createDemoRound=create;
+  const front=options.wall.filter(tile=>tile!=='E');
+  const east=options.wall.filter(tile=>tile==='E');
+  if(east.length!==4)throw Error('Expected four east tiles');
+  front.splice(52,0,east[0]);
+  front.push(...east.slice(1));
+  return create({...options,wall:front});
+ };
+});
 await press('play-round-button');
-let fullTurn=false;
-for(let index=0;index<14&&!fullTurn;index++){
- await press('play-round-button');
- const before=Number(await text('wall-count'));
- const tiles=id('human-hand').getByRole('button');
- await tiles.nth(index).click();
- const transcript=await log();
- if(/Your turn returns/.test(transcript)){
-  A.ok(Number(await text('wall-count'))<before);
-  A.match(transcript,/Next draws.*discards/);
-  A.match(transcript,/Across draws.*discards/);
-  A.match(transcript,/West draws.*discards/);
-  fullTurn=true;
- }
-}
-A.equal(fullTurn,true,'one natural live discard must allow all three AI turns');
+const before=Number(await text('wall-count'));
+await id('human-hand').getByRole('button',{name:'E',exact:true}).click();
+const turnLog=await log();
+A.match(turnLog,/No one claims E/);
+A.match(turnLog,/Next draws.*discards/);
+A.match(turnLog,/Across draws.*discards/);
+A.match(turnLog,/West draws.*discards/);
+A.match(turnLog,/Your turn returns/);
+A.ok(Number(await text('wall-count'))<before);
 checks.push('unclaimed discard steps all three opponents and returns human turn');
 
 await press('guided-demo-button');
