@@ -96,6 +96,43 @@ A.match(turnLog,/Your turn returns/);
 A.ok(Number(await text('wall-count'))<before);
 checks.push('unclaimed discard steps all three opponents and returns human turn');
 
+// Seat 0 receives alternating draws and the extra tile at position 52.
+const arrangeDeal=entries=>page.evaluate(entries=>{
+ const core=window.FilipinoMahjonggCore, create=core.createDemoRound;
+ core.createDemoRound=options=>{
+  core.createDemoRound=create;
+  const rest=[...options.wall], fixed=new Map(entries);
+  for(const tile of fixed.values()){
+   const i=rest.indexOf(tile);
+   if(i<0)throw Error('Fixture exceeds the tile inventory: '+tile);
+   rest.splice(i,1);
+  }
+  // Keep flowers out of the initial deals so the specified draws don't shift.
+  const drawable=rest.filter(tile=>!core.isFlower(tile)), flowers=rest.filter(core.isFlower);
+  const limit=Math.max(...fixed.keys())+1;
+  const wall=Array.from({length:limit},(_,i)=>fixed.get(i)??drawable.shift());
+  return create({...options,wall:[...wall,...drawable,...flowers]});
+ };
+},entries);
+
+await arrangeDeal([[2,'E'],[6,'E'],[52,'E']]);
+await press('play-round-button');
+await id('human-hand').getByRole('button',{name:'E',exact:true}).click();
+A.equal(await rule('Across may pung E').isVisible(),true);
+A.match(await log(),/Across may pung E/);
+A.equal(await phase(),'playing');
+checks.push('an actual discard opens a live Pung claim');
+
+const winning=['1B','2B','3B','1C','2C','3C','4C','5C','6C','7D','8D','9D','E','E'];
+await arrangeDeal([...winning.map((tile,i)=>[i*4,tile]),[53,'S']]);
+await press('play-round-button');
+await press('draw-button');
+await id('human-hand').getByRole('button',{name:'S',exact:true}).click();
+A.equal(await phase(),'won');
+A.match(await log(),/You win:.*pair E-E/);
+A.equal(await id('draw-button').isEnabled(),false);
+checks.push('a complete live winning hand ends the round after the extra tile is discarded');
+
 await press('guided-demo-button');
 await rule('West may win on 3B').click();
 A.equal(await phase(),'won');
