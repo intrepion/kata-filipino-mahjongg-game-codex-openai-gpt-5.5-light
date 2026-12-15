@@ -97,7 +97,7 @@ A.ok(Number(await text('wall-count'))<before);
 checks.push('unclaimed discard steps all three opponents and returns human turn');
 
 // Seat 0 receives alternating draws and the extra tile at position 52.
-const arrangeDeal=entries=>page.evaluate(entries=>{
+const arrangeDeal=(entries,{reserve=[],cutoff}={})=>page.evaluate(({entries,reserve,cutoff})=>{
  const core=window.FilipinoMahjonggCore, create=core.createDemoRound;
  core.createDemoRound=options=>{
   core.createDemoRound=create;
@@ -108,12 +108,12 @@ const arrangeDeal=entries=>page.evaluate(entries=>{
    rest.splice(i,1);
   }
   // Keep flowers out of the initial deals so the specified draws don't shift.
-  const drawable=rest.filter(tile=>!core.isFlower(tile)), flowers=rest.filter(core.isFlower);
+  const drawable=rest.filter(tile=>!core.isFlower(tile)&&!reserve.includes(tile)), tail=rest.filter(tile=>core.isFlower(tile)||reserve.includes(tile));
   const limit=Math.max(...fixed.keys())+1;
   const wall=Array.from({length:limit},(_,i)=>fixed.get(i)??drawable.shift());
-  return create({...options,wall:[...wall,...drawable,...flowers]});
+  return create({...options,wall:[...wall,...drawable,...tail].slice(0,cutoff)});
  };
-},entries);
+},{entries,reserve,cutoff});
 
 await arrangeDeal([[2,'E'],[6,'E'],[52,'E']]);
 await press('play-round-button');
@@ -132,6 +132,50 @@ A.equal(await phase(),'won');
 A.match(await log(),/You win:.*pair E-E/);
 A.equal(await id('draw-button').isEnabled(),false);
 checks.push('a complete live winning hand ends the round after the extra tile is discarded');
+
+// Exercise genuine live Chow and Win Claim discovery, not just the tutorial.
+await arrangeDeal([[1,'1B'],[5,'2B'],[52,'3B']],{reserve:['3B']});
+await press('play-round-button');
+await id('human-hand').getByRole('button',{name:'3B',exact:true}).last().click();
+A.equal(await rule('Next may chow 3B').isVisible(),true);
+await press('pass-button');
+A.match(await log(),/Claim Window remains visible as an audit record/);
+
+const waiting=['1B','2B','3B','1C','2C','3C','4C','5C','6C','7D','8D','9D','E'];
+const nextHand=waiting.map((tile,i)=>[i*4+1,tile]);
+await arrangeDeal([...nextHand,[52,'E']],{reserve:['E']});
+await press('play-round-button');
+await id('human-hand').getByRole('button',{name:'E',exact:true}).click();
+A.equal(await rule('Next may win on E').isVisible(),true);
+await rule('Next may win on E').click();
+A.equal(await phase(),'won');
+
+await arrangeDeal([...nextHand,[52,'S'],[53,'E']],{reserve:['S','E']});
+await press('play-round-button');
+await id('human-hand').getByRole('button',{name:'S',exact:true}).click();
+A.equal(await phase(),'won');
+A.match(await log(),/Next wins by self-draw:.*pair E-E/);
+A.equal(await id('draw-button').isEnabled(),false);
+
+await arrangeDeal([[52,'E']],{reserve:['E'],cutoff:53});
+await press('play-round-button');
+A.equal(await text('wall-count'),'0');
+await id('human-hand').getByRole('button',{name:'E',exact:true}).click();
+A.equal(await phase(),'draw');
+A.match(await log(),/No one claims E/);
+A.match(await log(),/exhaustive draw/);
+A.doesNotMatch(await log(),/Your turn returns/);
+// Three opponents take the last three tiles. The human's automatic return draw must fail cleanly.
+await arrangeDeal([[52,'1B']],{reserve:['1B','2B','3B'],cutoff:56});
+await press('play-round-button');
+A.equal(await text('wall-count'),'3');
+await id('human-hand').getByRole('button',{name:'1B',exact:true}).click();
+A.equal(await phase(),'draw');
+A.match(await log(),/No one claims 1B/);
+for(const seat of ['Next','Across','West'])A.match(await log(),new RegExp(seat+' draws.*discards'));
+A.match(await log(),/exhaustive draw/);
+A.doesNotMatch(await log(),/Your turn returns/);
+checks.push('live Chow, rejected Chow, discard wins, self-draw, and wall exhaustion during AI and human turns');
 
 await press('guided-demo-button');
 await rule('West may win on 3B').click();
@@ -159,6 +203,7 @@ const edge=await page.evaluate(()=>{
  const noReplacement=m.revealFlores(lastFlower,0);
  return [Array.isArray(defaultRound.wall),trio.isWin===true,ties.availableActions[0].player===1,noTile.revealed===null,plain.revealed===null&&plain.replacement==='1B',noReplacement.replacement===null,lastFlower.phase==='draw',
    m.evaluateStandardWinningShape(['1B']).isWin===false,
+   m.evaluateStandardWinningShape(['1B','2B','3B','1C','2C','3C','4C','5C','6C','8D','9D','9D','E','E']).isWin===false,
    m.resolveClaimWindow({discard:'1B'}).availableActions.length===0,
    m.sortTiles(['XQ','2B','N','F1']).length===4];
 });
